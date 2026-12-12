@@ -13,15 +13,15 @@ def _build_adapter() -> StandardImapSmtpAdapter:
         imap_host="imap.gmail.com",
         imap_port=993,
         imap_security="ssl_tls",
-        imap_username="karthfire@gmail.com",
-        imap_password="frxb pvzs pjqw eyfq",
+        imap_username="test-account@example.com",
+        imap_password="test-only-app-password",
         imap_folder="INBOX",
         smtp_host="smtp.gmail.com",
         smtp_port=465,
         smtp_security="ssl_tls",
         smtp_auth_method="password",
-        smtp_username="karthfire@gmail.com",
-        smtp_password="frxb pvzs pjqw eyfq",
+        smtp_username="test-account@example.com",
+        smtp_password="test-only-app-password",
     )
 
 
@@ -75,7 +75,7 @@ def test_send_message_falls_back_to_http_relay_when_smtp_unreachable(monkeypatch
 
     msg = SMTPOutgoingMessage(
         sender_name="PTC",
-        sender_email="karthfire@gmail.com",
+        sender_email="test-account@example.com",
         recipient_email="buyer@example.com",
         cc_emails=[],
         subject="Quotation",
@@ -85,4 +85,32 @@ def test_send_message_falls_back_to_http_relay_when_smtp_unreachable(monkeypatch
     assert msg_id == "<brevo-123@brevo.com>"
     assert "Brevo HTTPS API" in status_msg
     assert captured["to"] == "buyer@example.com"
-    assert captured["from"] == "karthfire@gmail.com"
+    assert captured["from"] == "test-account@example.com"
+
+
+def test_test_connection_uses_http_relay_when_smtp_connection_refused(monkeypatch):
+    adapter = _build_adapter()
+    fake_imap = SimpleNamespace(
+        capabilities=(b"IDLE",),
+        select=lambda *a, **kw: ("OK", [b"1"]),
+        status=lambda *a, **kw: ("OK", [b"INBOX (UIDNEXT 2)"]),
+        logout=lambda: None,
+    )
+    monkeypatch.setattr(adapter, "_connect_imap", lambda: fake_imap)
+
+    def _refuse_smtp():
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    monkeypatch.setattr(adapter, "_connect_smtp", _refuse_smtp)
+    monkeypatch.setattr(settings, "BREVO_API_KEY", "test-brevo-key")
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "")
+    monkeypatch.setattr(
+        "app.integrations.email.imap_smtp_adapter.test_http_relay",
+        lambda: (True, "HTTPS email relay ready (Brevo API, port 443)"),
+    )
+
+    result = adapter.test_connection()
+    assert result.imap_ok is True
+    assert result.smtp_ok is True
+    assert "Direct SMTP blocked by host" in result.smtp_message
+    assert "Brevo API" in result.smtp_message

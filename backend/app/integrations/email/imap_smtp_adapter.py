@@ -27,6 +27,20 @@ from app.integrations.email.parser import parse_raw_email
 logger = logging.getLogger("maildesk.email.adapter")
 
 
+def _is_smtp_transport_error(exc: Exception) -> bool:
+    """Return whether direct SMTP failed before authentication due to a transport problem."""
+    if isinstance(exc, (OSError, TimeoutError, smtplib.SMTPConnectError)):
+        return True
+    error_number = getattr(exc, "errno", None)
+    return error_number in {
+        socket.ECONNREFUSED,
+        socket.ECONNRESET,
+        socket.ETIMEDOUT,
+        socket.ENETUNREACH,
+        socket.EHOSTUNREACH,
+    }
+
+
 def _create_ipv4_socket(host: str, port: int, timeout: int) -> socket.socket:
     """Connect preferring IPv4 (AF_INET) so Docker/Render containers without IPv6 routing never fail with Errno 101."""
     try:
@@ -218,7 +232,7 @@ class StandardImapSmtpAdapter(EmailProviderAdapter):
                     pass
         except Exception as exc:
             err_s = str(exc)
-            if "101" in err_s or "Network is unreachable" in err_s or "timed out" in err_s.lower():
+            if _is_smtp_transport_error(exc):
                 if has_http_relay_configured():
                     relay_ok, relay_msg = test_http_relay()
                     smtp_ok = relay_ok
